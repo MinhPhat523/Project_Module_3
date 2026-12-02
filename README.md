@@ -74,6 +74,16 @@ streamlit run app.py
 ```
 - Giao diện web sẽ tự động mở tại: [http://localhost:8501](http://localhost:8501)
 
+### 4. Thu thập dữ liệu việc làm từ TopCV
+Chạy từ thư mục gốc của dự án:
+```bash
+python -m pip install -r data/collection/requirements.txt
+python data/collection/crawl_jobs.py --pages 50 --target-total 1000
+```
+- Crawler tìm kiếm qua nhiều từ khóa IT trên TopCV, nối dữ liệu mới vào `data/raw/raw_jobs.csv` và loại URL trùng.
+- Chỉ lưu tin có lương số học và trích xuất được kỹ năng IT; số lượng thu được vì vậy có thể thấp hơn tổng số tin trên trang.
+- Nếu TopCV từ chối truy cập hoặc yêu cầu xác minh, crawler sẽ dừng và báo lỗi thay vì cố vượt cơ chế kiểm soát truy cập.
+
 ---
 
 ## 📅 Các Mốc Bàn Giao Quan Trọng
