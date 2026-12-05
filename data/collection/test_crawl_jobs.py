@@ -158,6 +158,40 @@ class TopCVCrawlerHelperTests(unittest.TestCase):
         self.assertEqual(crawl_jobs.parse_location("Long Thành"), "Đồng Nai")
         self.assertEqual(crawl_jobs.parse_location("Chuỗi rác | Tây Ninh | 10 triệu"), "Tây Ninh")
 
+    def test_parse_experience_years_converts_months_and_rejects_company_history_outliers(self):
+        self.assertEqual(crawl_jobs.parse_experience_years("6 tháng"), 0.5)
+        self.assertEqual(crawl_jobs.parse_experience_years("12 tháng"), 1.0)
+        self.assertEqual(crawl_jobs.parse_experience_years("6 - 12 tháng"), 0.75)
+        self.assertEqual(crawl_jobs.parse_experience_years("1 năm 6 tháng"), 1.5)
+        self.assertEqual(crawl_jobs.parse_experience_years("OccupationalExperienceRequirements, 12"), 1.0)
+        self.assertEqual(crawl_jobs.parse_experience_years("OccupationalExperienceRequirements, 24"), 2.0)
+        self.assertEqual(crawl_jobs.parse_experience_years("12 tháng lương"), 0.0)
+        self.assertEqual(
+            crawl_jobs.parse_experience_years(
+                "",
+                "Chuyên viên phát triển phần mềm",
+                "Ngân hàng có 100 năm kinh nghiệm trong lĩnh vực tài chính",
+            ),
+            0.0,
+        )
+        self.assertEqual(
+            crawl_jobs.parse_experience_years("", "Backend Developer", ""),
+            0.0,
+        )
+
+    def test_job_level_and_company_size_default_to_unknown_when_missing(self):
+        self.assertEqual(crawl_jobs.parse_job_level("Backend Developer"), "Unknown")
+        self.assertEqual(crawl_jobs.parse_job_level("Backend Developer", 0.0), "Unknown")
+        self.assertEqual(crawl_jobs.parse_job_level("Backend Developer", 0.5), "Unknown")
+        self.assertEqual(crawl_jobs.parse_job_level("Fresher Backend Developer", 0.0), "Fresher")
+        self.assertEqual(crawl_jobs.parse_job_level("Backend Developer", 0.0, "Trưởng nhóm"), "Lead")
+        self.assertEqual(crawl_jobs.parse_job_level("Backend Developer", 3.0), "Middle")
+
+        self.assertEqual(crawl_jobs.parse_company_size_tier(None, "Công ty ABC"), "Unknown")
+        self.assertEqual(crawl_jobs.parse_company_size_tier("", "Công ty XYZ"), "Unknown")
+        self.assertEqual(crawl_jobs.parse_company_size_tier("100 - 200 nhân viên", "Công ty ABC"), "Medium")
+        self.assertEqual(crawl_jobs.parse_company_size_tier(None, "FPT Software"), "Very Large")
+
 
 if __name__ == "__main__":
     unittest.main()

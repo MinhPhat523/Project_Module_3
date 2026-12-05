@@ -431,13 +431,19 @@ _COMPILED_PROVINCE_MAP = [(re.compile(pat), canon) for pat, canon in PROVINCE_MA
 _COMPILED_DISTRICT_MAP = [(re.compile(pat), city) for pat, city in DISTRICT_TO_CITY_MAP]
 
 _JOB_LEVEL_RULES = (
-    (("manager", "trưởng phòng"), "Manager"),
+    (("manager", "trưởng phòng", "giám đốc", "director"), "Manager"),
     (("leader", "lead", "trưởng nhóm", "head"), "Lead"),
     (("senior", "sr."), "Senior"),
     (("middle", "mid"), "Middle"),
     (("junior", "jr."), "Junior"),
     (("fresher",), "Fresher"),
     (("intern", "thực tập"), "Intern"),
+)
+_LEVEL_RAW_EXTRA_RULES = (
+    (("quản lý", "cấp quản lý", "trưởng ban"), "Manager"),
+    (("trưởng bộ phận",), "Lead"),
+    (("mới tốt nghiệp", "mới ra trường", "new grad"), "Fresher"),
+    (("thực tập sinh", "sinh viên thực tập", "trainee"), "Intern"),
 )
 _JOB_ROLE_RULES = (
     (("backend", "back-end", "java", "python", "golang", "php", ".net", "c#", "node"), "Backend"),
@@ -643,55 +649,112 @@ def _normalize_numeric_salary(
     return s_min, s_max, s_mean
 
 
-def parse_experience_years(exp_raw: Optional[str], job_title: str = "", jd_text: str = "") -> float:
-    """Chuẩn hóa số năm kinh nghiệm theo thứ tự: badge -> tiêu đề -> JD -> seniority."""
-    if exp_raw and exp_raw.strip():
-        text = exp_raw.strip().lower()
-        if any(k in text for k in ("chưa có", "không yêu cầu", "fresher", "intern", "thực tập", "trainee")):
-            return 0.0
-        if any(k in text for k in ("dưới 1 năm", "< 1 năm", "<1 năm")):
-            return 0.5
-        nums = [float(x) for x in re.findall(r"\b\d+(?:\.\d+)?\b", text) if float(x) <= 20]
-        if len(nums) >= 2:
-            return round((nums[0] + nums[1]) / 2, 1)
-        if len(nums) == 1:
-            return round(nums[0], 1)
+_COMPANY_HISTORY_MARKERS = (
+    "công ty có", "doanh nghiệp có", "tập đoàn có", "ngân hàng có",
+    "lịch sử", "thành lập", "bề dày", "hình thành", "trên thị trường",
+)
+
+
+def _parse_exp_fragment(text: str, *, require_unit: bool = False) -> Optional[float]:
+    """Quy đổi chuỗi kinh nghiệm (năm hoặc tháng) về số năm dạng float hợp lệ <= 15.0."""
+    if not text or not text.strip():
+        return None
+    low = text.strip().lower()
+    if m_schema_mo := re.search(r"occupationalexperiencerequirements[\s,:]+(\d+(?:\.\d+)?)\b", low):
+        mo = float(m_schema_mo.group(1))
+        if 0 <= mo <= 180:
+            return round(mo / 12.0, 2)
+    if any(k in low for k in ("chưa có", "không yêu cầu", "không đòi hỏi", "no experience", "fresher", "intern", "thực tập", "trainee")):
+        return 0.0
+    if any(k in low for k in ("dưới 1 năm", "< 1 năm", "<1 năm", "ít hơn 1 năm")):
+        return 0.5
+
+    if m_ym := re.search(r"(\d+(?:\.\d+)?)\s*(?:năm|years?)\s*(\d+(?:\.\d+)?)\s*(?:tháng|months?)\b", low):
+        y, mo = float(m_ym.group(1)), float(m_ym.group(2))
+        if 0 <= y <= 15 and 0 <= mo < 12:
+            return round(y + mo / 12.0, 2)
+
+    if m_mo := re.search(
+        r"(\d+(?:\.\d+)?)\s*(?:-|đến|to)?\s*(\d+(?:\.\d+)?)?\s*(?:tháng|months?|mos?)(?!\s*(?:lương|thưởng))\b",
+        low,
+    ):
+        months = [float(x) for x in m_mo.groups() if x is not None and 1 <= float(x) <= 60]
+        if months:
+            avg_mo = sum(months) / len(months)
+            return round(avg_mo / 12.0, 2)
+
+    if m_yr := re.search(r"(\d+(?:\.\d+)?)\s*(?:-|đến|to)?\s*(\d+(?:\.\d+)?)?\s*(?:năm|years?|yoe)\b", low):
+        yrs = [float(x) for x in m_yr.groups() if x is not None and 0 <= float(x) <= 15]
+        if yrs:
+            return round(sum(yrs) / len(yrs), 1)
+
+    if not require_unit and not any(w in low for w in ("tháng", "month", "lương", "thưởng", "tuổi", "triệu", "usd", "$")):
+        nums = [float(x) for x in re.findall(r"\b\d+(?:\.\d+)?\b", low) if 0 <= float(x) <= 15]
+        if nums:
+            pair = nums[:2]
+            return round(sum(pair) / len(pair), 1)
+    return None
+
+
+def _extract_experience_info(exp_raw: Optional[str], job_title: str = "", jd_text: str = "") -> Tuple[float, bool]:
+    """Trả về (số năm kinh nghiệm quy chuẩn, có thông tin xác thực hay không)."""
+    if (val := _parse_exp_fragment(exp_raw or "", require_unit=False)) is not None:
+        return val, True
 
     t = job_title.strip().lower()
     if any(k in t for k in ("intern", "thực tập", "trainee", "fresher")):
-        return 0.0
-    m_title = re.search(r"(\d+(?:\.\d+)?)\s*(?:-|đến|to)?\s*(\d+(?:\.\d+)?)?\s*(?:năm|year|yoe)", t)
-    if m_title:
-        n1 = float(m_title.group(1))
-        return round((n1 + float(m_title.group(2))) / 2, 1) if m_title.group(2) else round(n1, 1)
+        return 0.0, True
+    if (val := _parse_exp_fragment(t, require_unit=True)) is not None:
+        return val, True
 
     if jd_text:
         jd_lower = jd_text.lower()
-        m_jd = re.search(r"(\d+(?:\.\d+)?)\s*(?:-|đến|to)?\s*(\d+(?:\.\d+)?)?\s*(?:năm|year)\s*(?:kinh nghiệm|experience)", jd_lower)
-        if not m_jd:
-            m_jd = re.search(r"(?:kinh nghiệm|experience)\s*(?:từ|tối thiểu|from|at least)?\s*(\d+(?:\.\d+)?)\s*(?:-|đến|to)?\s*(\d+(?:\.\d+)?)?\s*(?:năm|year)", jd_lower)
-        if m_jd:
-            nums = [float(x) for x in m_jd.groups() if x is not None]
-            return round((nums[0] + nums[1]) / 2, 1) if len(nums) >= 2 else round(nums[0], 1)
+        jd_patterns = (
+            r"(\d+(?:\.\d+)?)\s*(?:-|đến|to)?\s*(\d+(?:\.\d+)?)?\s*(?:năm|years?|tháng|months?)(?!\s*(?:lương|thưởng))\s*(?:kinh nghiệm|experience)",
+            r"(?:kinh nghiệm|experience)\s*(?:từ|tối thiểu|ít nhất|from|at least|>=)?\s*(\d+(?:\.\d+)?)\s*(?:-|đến|to)?\s*(\d+(?:\.\d+)?)?\s*(?:năm|years?|tháng|months?)(?!\s*(?:lương|thưởng))\b",
+        )
+        for pat in jd_patterns:
+            for m_jd in re.finditer(pat, jd_lower):
+                context_before = jd_lower[max(0, m_jd.start() - 40):m_jd.start()]
+                if any(marker in context_before for marker in _COMPANY_HISTORY_MARKERS):
+                    continue
+                if (val := _parse_exp_fragment(m_jd.group(0), require_unit=True)) is not None:
+                    return val, True
 
     for keywords, fallback in _EXP_FALLBACK_RULES:
         if any(k in t for k in keywords):
-            return fallback
-    return 1.0
+            return fallback, True
+    return 0.0, False
 
 
-def parse_job_level(title: str, exp_years: float = 0.0) -> str:
+def parse_experience_years(exp_raw: Optional[str], job_title: str = "", jd_text: str = "") -> float:
+    """Chuẩn hóa số năm kinh nghiệm về năm (float); không có thông tin -> 0.0."""
+    years, _ = _extract_experience_info(exp_raw, job_title, jd_text)
+    return years
+
+
+def parse_job_level(title: str, exp_years: Optional[float] = None, level_raw: str = "") -> str:
+    """Xác định job_level từ tiêu đề / metadata / số năm xác thực; thiếu thông tin -> Unknown."""
     t = title.lower()
     for keywords, label in _JOB_LEVEL_RULES:
         if any(k in t for k in keywords):
             return label
-    if exp_years >= 5:
-        return "Senior"
-    if exp_years >= 2:
-        return "Middle"
-    if exp_years >= 1:
-        return "Junior"
-    return "Fresher" if exp_years == 0 else "Middle"
+
+    if level_raw:
+        lvl = level_raw.strip().lower()
+        for keywords, label in _JOB_LEVEL_RULES + _LEVEL_RAW_EXTRA_RULES:
+            if any(k in lvl for k in keywords):
+                return label
+
+    if exp_years is not None:
+        if exp_years >= 5:
+            return "Senior"
+        if exp_years >= 2:
+            return "Middle"
+        if exp_years >= 1:
+            return "Junior"
+
+    return "Unknown"
 
 
 def parse_job_role(title: str) -> str:
@@ -722,6 +785,7 @@ def parse_location(loc_raw: Optional[str]) -> str:
 
 
 def parse_company_size_tier(raw_size: Optional[str], company_name: str = "") -> str:
+    """Phân tầng quy mô doanh nghiệp; nếu không có thông tin -> Unknown."""
     if raw_size:
         nums = [int(n) for n in re.findall(r"\d+", raw_size.replace(".", "").replace(",", ""))]
         if nums:
@@ -736,7 +800,7 @@ def parse_company_size_tier(raw_size: Optional[str], company_name: str = "") -> 
         return "Very Large"
     if any(k in c for k in ("chứng khoán", "bảo hiểm", "viễn thông", "quốc tế")):
         return "Large"
-    return "Medium"
+    return "Unknown"
 
 
 def parse_posted_date_topcv(text: str) -> str:
@@ -784,10 +848,13 @@ def _build_job_record(
     posted_date: str,
     script_date: str,
     job_url: str,
+    exp_years_known: bool = True,
+    level_raw: str = "",
 ) -> Dict[str, Any]:
+    exp_for_level = experience_years if exp_years_known else None
     return {
         "job_role": parse_job_role(title),
-        "job_level": parse_job_level(title, experience_years),
+        "job_level": parse_job_level(title, exp_for_level, level_raw),
         "location": location,
         "company_name": company_name,
         "company_size": company_size,
@@ -1045,7 +1112,16 @@ def build_job_record_from_soup(
     if not tech_stack or not tech_stack.strip():
         return None
 
-    exp_years = parse_experience_years(detail_exp, title, jd_text)
+    level_raw = ""
+    if jd_soup:
+        for sec in jd_soup.select(".box-general-group-info, .box-info-job-item"):
+            lbl_el = sec.select_one(".box-general-group-info-title, .title")
+            val_el = sec.select_one(".box-general-group-info-value, .value")
+            if lbl_el and val_el and "cấp bậc" in lbl_el.get_text(" ", strip=True).lower():
+                level_raw = val_el.get_text(" ", strip=True)
+                break
+
+    exp_years, exp_known = _extract_experience_info(detail_exp, title, jd_text)
     return _build_job_record(
         title=title,
         tech_stack=tech_stack,
@@ -1059,6 +1135,8 @@ def build_job_record_from_soup(
         posted_date=cand["posted_date"],
         script_date=script_date_str,
         job_url=cand["job_url"],
+        exp_years_known=exp_known,
+        level_raw=level_raw,
     )
 
 
@@ -1389,9 +1467,13 @@ def crawl_vietnamworks_api(seen_urls: set, jobs: List[Dict[str, Any]], out_path:
 
                 locs = [w.get("cityNameVI") or w.get("cityName") or "" for w in (d.get("workingLocations") or []) if isinstance(w, dict)]
                 yoe = d.get("yearsOfExperience")
-                exp_years = round(float(yoe), 1) if (yoe is not None and str(yoe).strip() != "" and 0 <= float(yoe) <= 20) else parse_experience_years("", title, jd_text)
+                if yoe is not None and str(yoe).strip() != "" and 0 <= float(yoe) <= 15:
+                    exp_years, exp_known = round(float(yoe), 1), True
+                else:
+                    exp_years, exp_known = _extract_experience_info("", title, jd_text)
                 company_name = (d.get("companyName") or "Chưa xác định").strip()
                 approved = (d.get("approvedOn") or "")[:10]
+                level_raw = d.get("jobLevelVI") or d.get("jobLevel") or ""
                 record = _build_job_record(
                     title=title,
                     tech_stack=tech_stack,
@@ -1405,6 +1487,8 @@ def crawl_vietnamworks_api(seen_urls: set, jobs: List[Dict[str, Any]], out_path:
                     posted_date=approved if re.match(r"^\d{4}-\d{2}-\d{2}$", approved) else script_date_str,
                     script_date=script_date_str,
                     job_url=job_url,
+                    exp_years_known=exp_known,
+                    level_raw=level_raw,
                 )
                 if _record_and_stream(record, seen_urls, jobs, out_path, target_rows):
                     added += 1
@@ -1456,7 +1540,7 @@ def crawl_topdev_api(seen_urls: set, jobs: List[Dict[str, Any]], out_path: str, 
                 company_name = (comp.get("display_name") or "Chưa xác định").strip()
                 addr = j.get("addresses") or {}
                 loc_raw = ", ".join(addr.get("address_region_array") or []) or str(addr.get("address_region_list") or "")
-                exp_years = parse_experience_years(" ".join(j.get("experiences_arr") or []), title)
+                exp_years, exp_known = _extract_experience_info(" ".join(j.get("experiences_arr") or []), title)
                 pub = (j.get("published") or {}).get("date") or ""
                 record = _build_job_record(
                     title=title,
@@ -1471,6 +1555,7 @@ def crawl_topdev_api(seen_urls: set, jobs: List[Dict[str, Any]], out_path: str, 
                     posted_date=parse_posted_date_topcv(pub) if pub else script_date_str,
                     script_date=script_date_str,
                     job_url=raw_url,
+                    exp_years_known=exp_known,
                 )
                 if _record_and_stream(record, seen_urls, jobs, out_path, target_rows):
                     added += 1
@@ -1566,24 +1651,32 @@ def crawl_glints_it(seen_urls: set, jobs: List[Dict[str, Any]], out_path: str, t
         raw_tags = [(sk.get("skill") or {}).get("name", "") for sk in (j.get("skills") or []) if isinstance(sk, dict)]
         tech_stack = extract_skills_from_text_and_tags(raw_tags, cat_name, title)
         mn_exp, mx_exp = j.get("minYearsOfExperience"), j.get("maxYearsOfExperience")
-        if mn_exp is not None and mx_exp is not None:
-            exp_years = round((float(mn_exp) + float(mx_exp)) / 2, 1)
-        elif mn_exp is not None:
-            exp_years = round(float(mn_exp), 1)
+        t_lower = title.lower()
+        if any(k in t_lower for k in ("intern", "thực tập", "trainee", "fresher")):
+            exp_years, exp_known = 0.0, True
+        elif (
+            mn_exp is not None
+            and 0 <= float(mn_exp) <= 15
+            and (mx_exp is None or 0 <= float(mx_exp) <= 15)
+        ):
+            exp_years = round((float(mn_exp) + float(mx_exp)) / 2, 1) if mx_exp is not None else round(float(mn_exp), 1)
+            exp_known = True
         else:
-            exp_years = parse_experience_years("", title)
+            exp_years, exp_known = _extract_experience_info("", title)
 
         location = _extract_glints_province(j)
-        company_name = ((j.get("company") or {}).get("name") or "Chưa xác định").strip()
+        comp_obj = j.get("company") or {}
+        company_name = (comp_obj.get("name") or "Chưa xác định").strip()
+        comp_size_raw = comp_obj.get("size")
         created = (j.get("createdAt") or "")[:10]
         posted_date = created if re.match(r"^\d{4}-\d{2}-\d{2}$", created) else script_date_str
 
         if tech_stack:
             record = _build_job_record(
                 title=title, tech_stack=tech_stack, location=location, company_name=company_name,
-                company_size=parse_company_size_tier(None, company_name), experience_years=exp_years,
+                company_size=_glints_company_size_to_tier(comp_size_raw, company_name), experience_years=exp_years,
                 salary_min=s_min, salary_max=s_max, salary_mean=s_mean,
-                posted_date=posted_date, script_date=script_date_str, job_url=job_url,
+                posted_date=posted_date, script_date=script_date_str, job_url=job_url, exp_years_known=exp_known,
             )
             if _record_and_stream(record, seen_urls, jobs, out_path, target_rows):
                 added += 1
@@ -1591,7 +1684,8 @@ def crawl_glints_it(seen_urls: set, jobs: List[Dict[str, Any]], out_path: str, t
             seen_pending.add(job_url)
             pending_jd.append({
                 "title": title, "cat_name": cat_name, "raw_tags": raw_tags, "location": location,
-                "company_name": company_name, "experience_years": exp_years, "salary_min": s_min,
+                "company_name": company_name, "comp_size_raw": comp_size_raw,
+                "experience_years": exp_years, "exp_known": exp_known, "salary_min": s_min,
                 "salary_max": s_max, "salary_mean": s_mean, "posted_date": posted_date, "job_url": job_url,
             })
 
@@ -1605,13 +1699,18 @@ def crawl_glints_it(seen_urls: set, jobs: List[Dict[str, Any]], out_path: str, t
         tech_stack = extract_skills_from_text_and_tags(info["raw_tags"], f"{info['cat_name']} {jd_text}", info["title"])
         if not tech_stack:
             return None
-        exp_years = parse_experience_years("", info["title"], jd_text) if (info["experience_years"] == 1.0 and jd_text) else info["experience_years"]
-        comp_size = (data.get("company") or {}).get("size")
+        exp_years, exp_known = (
+            _extract_experience_info("", info["title"], jd_text)
+            if (not info["exp_known"] and jd_text)
+            else (info["experience_years"], info["exp_known"])
+        )
+        comp_size = (data.get("company") or {}).get("size") or info.get("comp_size_raw")
         return _build_job_record(
             title=info["title"], tech_stack=tech_stack, location=info["location"],
             company_name=info["company_name"], company_size=_glints_company_size_to_tier(comp_size, info["company_name"]),
             experience_years=exp_years, salary_min=info["salary_min"], salary_max=info["salary_max"],
-            salary_mean=info["salary_mean"], posted_date=info["posted_date"], script_date=script_date_str, job_url=info["job_url"],
+            salary_mean=info["salary_mean"], posted_date=info["posted_date"], script_date=script_date_str,
+            job_url=info["job_url"], exp_years_known=exp_known,
         )
 
     if pending_jd and len(seen_urls) < target_rows:
@@ -1683,19 +1782,26 @@ def crawl_careerviet_it(seen_urls: set, jobs: List[Dict[str, Any]], out_path: st
         tech_stack = extract_skills_from_text_and_tags(raw_tags, jd_text, cand["title"])
         if not tech_stack:
             return None
-        exp_raw, posted_date = "", parse_posted_date_topcv(cand["posted_raw"])
+        exp_raw, level_raw, posted_date = "", "", parse_posted_date_topcv(cand["posted_raw"])
         for li in sj.select(".detail-box li"):
             txt = li.get_text(" ", strip=True)
-            if "kinh nghiệm" in txt.lower():
+            low = txt.lower()
+            if "kinh nghiệm" in low:
                 exp_raw = txt
-            elif "ngày cập nhật" in txt.lower():
+            elif "cấp bậc" in low:
+                level_raw = txt
+            elif "ngày cập nhật" in low:
                 posted_date = parse_posted_date_topcv(txt)
-        exp_years = parse_experience_years(exp_raw, cand["title"], jd_text)
+        size_raw = None
+        if m_sz := re.search(r"Quy mô(?:\s*công ty)?\s*[:|]?\s*([^\n|]{2,40})", sj.get_text(" ", strip=True), re.IGNORECASE):
+            size_raw = m_sz.group(1)
+        exp_years, exp_known = _extract_experience_info(exp_raw, cand["title"], jd_text)
         return _build_job_record(
             title=cand["title"], tech_stack=tech_stack, location=parse_location(cand["loc_raw"]),
-            company_name=cand["company_name"], company_size=parse_company_size_tier(None, cand["company_name"]),
+            company_name=cand["company_name"], company_size=parse_company_size_tier(size_raw, cand["company_name"]),
             experience_years=exp_years, salary_min=cand["salary_min"], salary_max=cand["salary_max"],
-            salary_mean=cand["salary_mean"], posted_date=posted_date, script_date=script_date_str, job_url=cand["job_url"],
+            salary_mean=cand["salary_mean"], posted_date=posted_date, script_date=script_date_str,
+            job_url=cand["job_url"], exp_years_known=exp_known, level_raw=level_raw,
         )
 
     return _resolve_jds_concurrently(candidates.values(), _fetch_jd, seen_urls, jobs, out_path, target_rows, workers)
@@ -1781,17 +1887,21 @@ def crawl_123job_it(seen_urls: set, jobs: List[Dict[str, Any]], out_path: str, t
         tech_stack = extract_skills_from_text_and_tags([skill_text], jd_text, cand["title"])
         if not tech_stack:
             return None
-        m_exp = re.search(r"Kinh nghiệm\s+([^\n]{3,40}?)(?:Độ tuổi|Bằng cấp|Kỹ năng)", full_text)
-        exp_years = parse_experience_years(m_exp.group(1) if m_exp else "", cand["title"], jd_text)
+        m_exp = re.search(r"Kinh nghiệm\s*[:|]?\s*([^\n]{2,65}?)(?:Độ tuổi|Bằng cấp|Kỹ năng|Cấp bậc)", full_text)
+        m_lvl = re.search(r"Cấp bậc\s*[:|]?\s*([^\n]{2,35}?)(?:Kinh nghiệm|Bằng cấp|Hình thức|Ngành nghề|Hạn nộp)", full_text)
+        m_sz = re.search(r"Quy mô\s*[:|]?\s*([^\n]{2,40}?(?:nhân viên|người))", full_text, re.IGNORECASE)
+        exp_years, exp_known = _extract_experience_info(m_exp.group(1) if m_exp else "", cand["title"], jd_text)
         location = parse_location(cand["loc_raw"])
         if location in ("Khác", "Chưa xác định"):
             if m_loc := re.search(r"(?:Địa điểm|Nơi làm việc)\s*[:|]?\s*([^\n·|]{2,45})", full_text):
                 location = parse_location(m_loc.group(1))
         return _build_job_record(
             title=cand["title"], tech_stack=tech_stack, location=location, company_name=cand["company_name"],
-            company_size=parse_company_size_tier(None, cand["company_name"]), experience_years=exp_years,
-            salary_min=cand["salary_min"], salary_max=cand["salary_max"], salary_mean=cand["salary_mean"],
-            posted_date=parse_posted_date_topcv(cand["card_text"]), script_date=script_date_str, job_url=cand["job_url"],
+            company_size=parse_company_size_tier(m_sz.group(1) if m_sz else None, cand["company_name"]),
+            experience_years=exp_years, salary_min=cand["salary_min"], salary_max=cand["salary_max"],
+            salary_mean=cand["salary_mean"], posted_date=parse_posted_date_topcv(cand["card_text"]),
+            script_date=script_date_str, job_url=cand["job_url"], exp_years_known=exp_known,
+            level_raw=m_lvl.group(1) if m_lvl else "",
         )
 
     return _resolve_jds_concurrently(candidates.values(), _fetch_jd, seen_urls, jobs, out_path, target_rows, workers)
@@ -1855,13 +1965,18 @@ def crawl_timviec365_it(seen_urls: set, jobs: List[Dict[str, Any]], out_path: st
         tech_stack = extract_skills_from_text_and_tags([], jd_text, cand["title"])
         if not tech_stack:
             return None
-        exp_years = parse_experience_years("", cand["title"], jd_text)
+        full_text = sj.get_text(" ", strip=True)
+        m_exp = re.search(r"Kinh nghiệm\s*[:|]?\s*([^\n]{2,35}?)(?:Hình thức|Cấp bậc|Số lượng|Hạn nộp|Yêu cầu)", full_text)
+        m_lvl = re.search(r"Cấp bậc\s*[:|]?\s*([^\n]{2,35}?)(?:Kinh nghiệm|Hình thức|Số lượng|Ngành nghề)", full_text)
+        m_sz = re.search(r"Quy mô\s*[:|]?\s*([^\n]{2,40}?(?:nhân viên|người))", full_text, re.IGNORECASE)
+        exp_years, exp_known = _extract_experience_info(m_exp.group(1) if m_exp else "", cand["title"], jd_text)
         return _build_job_record(
             title=cand["title"], tech_stack=tech_stack, location=parse_location(cand["loc_raw"]),
-            company_name=cand["company_name"], company_size=parse_company_size_tier(None, cand["company_name"]),
+            company_name=cand["company_name"], company_size=parse_company_size_tier(m_sz.group(1) if m_sz else None, cand["company_name"]),
             experience_years=exp_years, salary_min=cand["salary_min"], salary_max=cand["salary_max"],
             salary_mean=cand["salary_mean"], posted_date=parse_posted_date_topcv(cand["card_text"]),
-            script_date=script_date_str, job_url=cand["job_url"],
+            script_date=script_date_str, job_url=cand["job_url"], exp_years_known=exp_known,
+            level_raw=m_lvl.group(1) if m_lvl else "",
         )
 
     return _resolve_jds_concurrently(candidates.values(), _fetch_jd, seen_urls, jobs, out_path, target_rows, workers)
