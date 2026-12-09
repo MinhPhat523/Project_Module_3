@@ -1,0 +1,60 @@
+{
+  "target": "salary_mean",
+  "random_state": 42,
+  "iqr_bounds": {
+    "experience_years": [
+      -4.5,
+      7.5
+    ],
+    "salary_mean": [
+      -9.5625,
+      55.9375
+    ]
+  },
+  "experience_median_by_level": {
+    "Fresher": 0.0,
+    "Intern": 0.0,
+    "Junior": 1.0,
+    "Lead": 3.0,
+    "Manager": 5.0,
+    "Middle": 2.0,
+    "Senior": 4.0
+  },
+  "experience_median_global": 1.0,
+  "level_ord": {
+    "Intern": 1,
+    "Fresher": 1,
+    "Junior": 2,
+    "Middle": 3,
+    "Senior": 4,
+    "Lead": 5,
+    "Manager": 6
+  },
+  "size_ord": {
+    "Small": 1,
+    "Medium": 2,
+    "Large": 3,
+    "Very Large": 4
+  },
+  "feature_columns": [
+    "experience_years",
+    "level_ord",
+    "size_ord",
+    "level_missing",
+    "size_missing",
+    "role_group_AI_Data",
+    "role_group_BA_PM_Consulting",
+    "role_group_Backend",
+    "role_group_DevOps_Infra_Security",
+    "role_group_Frontend_Mobile_Game",
+    "role_group_Fullstack",
+    "role_group_Other",
+    "role_group_QA_Tester",
+    "role_group_Software_Engineer",
+    "location_group_Hà Nội",
+    "location_group_Hồ Chí Minh",
+    "location_group_Nước ngoài",
+    "location_group_Tỉnh khác",
+    "location_group_Đà Nẵng"
+  ]
+}
